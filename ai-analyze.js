@@ -36,6 +36,8 @@ const READ_PROMPT = [
     '7) 핵심 옛말·한자어 3~7개를 골라 뜻과 문법을 정리한다.',
     '8) 읽어 보니 고전 문헌이 아니면 isClassical을 false로 하고 original은 빈 문자열로 둔다.',
     '',
+    '9) 원문이 아주 길면 사진에서 가장 또렷한 본문 위주로 옮기고, 원문 줄바꿈은 \\n으로 쓴다. 값 안에는 큰따옴표(")를 쓰지 말고 작은따옴표를 쓴다.',
+    '',
     '반드시 아래 JSON 하나만 출력한다(설명·코드블록 금지):',
     '{"isClassical": true, "category": "classical", "reason": "", "title": "작품명", "genre": "갈래", "era": "시대", "author": "지은이", "original": "옮겨 적은 원문", "modern": "현대어 풀이", "explanation": "핵심 해설", "confidence": "높음|보통|낮음", "warning": "읽기 어려웠던 점(없으면 빈 문자열)", "morphemes": [{"word": "낱말", "hanja": "한자(없으면 빈 문자열)", "meaning": "뜻", "category": "옛말|한자어|사자성어", "grammar": "문법·어원 설명"}]}'
 ].join('\n');
@@ -46,16 +48,63 @@ function fail(code, message) {
     return e;
 }
 
+// AI가 준 JSON이 조금 깨져 있어도(문자열 안 줄바꿈, 이스케이프 안 된 큰따옴표,
+// 끝이 잘림, 마지막 쉼표) 최대한 살려서 읽는다.
+function repairJson(src) {
+    let out = '';
+    let inStr = false;
+    const stack = [];
+    for (let i = 0; i < src.length; i++) {
+        const ch = src[i];
+        if (inStr) {
+            if (ch === '\\') {
+                const nx = src[i + 1];
+                if (nx !== undefined && '"\\/bfnrtu'.includes(nx)) { out += ch + nx; i++; }
+                else out += '\\\\';
+            } else if (ch === '"') {
+                let j = i + 1;
+                while (j < src.length && /\s/.test(src[j])) j++;
+                const nx = src[j];
+                if (nx === undefined || nx === ',' || nx === '}' || nx === ']' || nx === ':') { inStr = false; out += ch; }
+                else out += '\\"';                       // 글 안에 들어 있는 큰따옴표
+            } else if (ch === '\n') out += '\\n';
+            else if (ch === '\r') out += '\\r';
+            else if (ch === '\t') out += '\\t';
+            else if (ch < ' ') out += ' ';
+            else out += ch;
+        } else {
+            if (ch === '"') inStr = true;
+            else if (ch === '{' || ch === '[') stack.push(ch === '{' ? '}' : ']');
+            else if (ch === '}' || ch === ']') stack.pop();
+            out += ch;
+        }
+    }
+    if (inStr) out += '"';                               // 끝이 잘린 경우 닫아 준다
+    out = out.replace(/[,:\s]+$/, '');
+    out = out.replace(/,\s*([}\]])/g, '$1');
+    while (stack.length) out += stack.pop();
+    return out.replace(/,\s*([}\]])/g, '$1');
+}
+
 function extractJson(text) {
     const s = String(text || '');
     const a = s.indexOf('{');
+    if (a === -1) throw fail('invalid_json');
     const b = s.lastIndexOf('}');
-    if (a === -1 || b <= a) throw fail('invalid_json');
-    try {
-        return JSON.parse(s.slice(a, b + 1));
-    } catch (e) {
-        throw fail('invalid_json');
+    if (b > a) {
+        try { return JSON.parse(s.slice(a, b + 1)); } catch (e) { /* 아래에서 고쳐 읽기 */ }
     }
+    let cut = s.slice(a);
+    for (let i = 0; i < 40; i++) {                       // 안 되면 뒤쪽 미완성 조각을 하나씩 잘라 낸다
+        try {
+            const r = JSON.parse(repairJson(cut));
+            if (r && typeof r === 'object') return r;
+        } catch (e) { /* 다음 시도 */ }
+        const k = cut.lastIndexOf(',');
+        if (k <= 0) break;
+        cut = cut.slice(0, k);
+    }
+    throw fail('invalid_json');
 }
 
 async function requestClaude(content, maxTokens, system) {
@@ -182,7 +231,14 @@ async function analyze(body, ip) {
         };
     }
 
-    const r = await callClaude(READ_PROMPT, m[1], m[2], 4096);
+    let r;
+    try {
+        r = await callClaude(READ_PROMPT, m[1], m[2], 6000);
+    } catch (e) {
+        if (e.code !== 'invalid_json') throw e;
+        console.error('[analyze] invalid_json, retry once');   // 한 번만 자동 재시도
+        r = await callClaude(READ_PROMPT, m[1], m[2], 6000);
+    }
     const original = String(r.original || '').trim();
     return {
         isClassical: r.isClassical === true && !!original,
