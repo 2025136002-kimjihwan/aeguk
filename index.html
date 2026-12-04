@@ -1028,11 +1028,11 @@
                 </div>
 
                 <div class="w-full space-y-3 pt-6">
-                    <button onclick="goToAuthStep(3)" class="w-full py-4 bg-[#184E51] hover:bg-primary-dark text-white font-bold rounded-2xl text-sm shadow-md transition-all">
-                        시작하기
+                    <button onclick="startAuth('signup')" class="w-full py-4 bg-[#184E51] hover:bg-primary-dark text-white font-bold rounded-2xl text-sm shadow-md transition-all">
+                        회원가입
                     </button>
-                    <button onclick="goToAuthStep(2)" class="block mx-auto text-xs font-medium text-[#184E51] hover:underline pt-1">
-                        이미 계정이 있나요? 로그인
+                    <button onclick="startAuth('login')" class="w-full py-4 bg-paper border border-[#184E51] text-[#184E51] hover:bg-softTeal font-bold rounded-2xl text-sm transition-all">
+                        로그인
                     </button>
                 </div>
             </div>
@@ -6548,42 +6548,106 @@
             }
         }
 
-        function toggleAuthMode() {
-            authState.isSignupMode = !authState.isSignupMode;
-            document.getElementById('auth-step-title').innerText = authState.isSignupMode ? '회원가입' : '로그인';
-            document.getElementById('auth-form-heading').innerText = authState.isSignupMode ? '애국어와 함께 시작해요' : '다시 만나 반가워요';
-            document.getElementById('auth-form-sub').innerText = authState.isSignupMode ? '간단한 정보 입력 후 맞춤 학습을 설정합니다.' : '학습 기록을 이어서 확인해보세요.';
-            document.getElementById('auth-name-field').classList.toggle('hidden', !authState.isSignupMode);
-            document.getElementById('auth-submit-btn').innerText = authState.isSignupMode ? '가입하고 학습 설정하기' : '로그인';
-            document.getElementById('auth-forgot-btn').classList.toggle('hidden', authState.isSignupMode);
-            document.getElementById('auth-toggle-mode-btn').innerText = authState.isSignupMode ? '기존 계정으로 로그인' : '새 계정 만들기';
+        function setAuthMode(isSignup) {
+            authState.isSignupMode = !!isSignup;
+            document.getElementById('auth-step-title').innerText = isSignup ? '회원가입' : '로그인';
+            document.getElementById('auth-form-heading').innerText = isSignup ? '애국어와 함께 시작해요' : '다시 만나 반가워요';
+            document.getElementById('auth-form-sub').innerText = isSignup ? '간단한 정보를 입력해 계정을 만들어요.' : '학습 기록을 이어서 확인해보세요.';
+            document.getElementById('auth-name-field').classList.toggle('hidden', !isSignup);
+            document.getElementById('auth-submit-btn').innerText = isSignup ? '가입하기' : '로그인';
+            document.getElementById('auth-forgot-btn').classList.toggle('hidden', isSignup);
+            document.getElementById('auth-toggle-mode-btn').innerText = isSignup ? '이미 계정이 있어요 (로그인)' : '새 계정 만들기';
+            document.getElementById('auth-input-pw').value = '';
         }
 
-        function handleAuthSubmit() {
-            const email = document.getElementById('auth-input-email').value.trim();
-            const pw = document.getElementById('auth-input-pw').value.trim();
+        function toggleAuthMode() {
+            setAuthMode(!authState.isSignupMode);
+        }
+
+        // 시작 화면의 '회원가입' / '로그인' 버튼
+        function startAuth(mode) {
+            setAuthMode(mode === 'signup');
+            goToAuthStep(2);
+        }
+
+        // 계정 정보는 이 기기의 브라우저(localStorage)에만 저장됩니다. 비밀번호는 해시로만 보관합니다.
+        const AUTH_ACCOUNTS_KEY = 'aeguk_accounts';
+
+        function loadAccounts() {
+            try { return JSON.parse(localStorage.getItem(AUTH_ACCOUNTS_KEY)) || {}; } catch (e) { return {}; }
+        }
+
+        function saveAccounts(accounts) {
+            try { localStorage.setItem(AUTH_ACCOUNTS_KEY, JSON.stringify(accounts)); return true; } catch (e) { return false; }
+        }
+
+        async function hashPassword(email, pw) {
+            const text = 'aeguk|' + email + '|' + pw;
+            try {
+                if (window.crypto && crypto.subtle) {
+                    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+                    return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+                }
+            } catch (e) { /* 아래 대체 방식 사용 */ }
+            let h = 5381;
+            for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) | 0;
+            return 'x' + (h >>> 0).toString(16);
+        }
+
+        async function handleAuthSubmit() {
+            const email = document.getElementById('auth-input-email').value.trim().toLowerCase();
+            const pw = document.getElementById('auth-input-pw').value;
             const name = document.getElementById('auth-input-name').value.trim();
 
             if (!email || !pw) {
                 showToast('이메일과 비밀번호를 입력해주세요.');
                 return;
             }
-
-            authState.email = email;
-            if (name) {
-                authState.name = name;
-            } else if (email.includes('@')) {
-                authState.name = email.split('@')[0];
+            if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+                showToast('이메일 형식을 확인해주세요. (예: example@email.com)');
+                return;
             }
+
+            const accounts = loadAccounts();
+            const hashed = await hashPassword(email, pw);
 
             if (authState.isSignupMode) {
-                showToast('회원가입 완료! 맞춤 설정을 진행합니다.');
-                goToAuthStep(3);
-            } else {
-                showToast(`${authState.name}님, 환영합니다!`);
-                document.getElementById('auth-onboarding-overlay').classList.add('hidden');
-                syncProfileToApp();
+                if (pw.length < 6) {
+                    showToast('비밀번호는 6자 이상으로 만들어주세요.');
+                    return;
+                }
+                if (accounts[email]) {
+                    showToast('이미 가입된 이메일이에요. 로그인해주세요.');
+                    setAuthMode(false);
+                    return;
+                }
+                accounts[email] = { name: name || email.split('@')[0], pw: hashed };
+                if (!saveAccounts(accounts)) {
+                    showToast('이 브라우저에서는 계정을 저장할 수 없어요. 시크릿 모드를 끄고 다시 시도해주세요.');
+                    return;
+                }
+                showToast('회원가입이 완료됐어요! 로그인해주세요.');
+                setAuthMode(false);                         // 가입 후 로그인 화면으로
+                document.getElementById('auth-input-email').value = email;
+                document.getElementById('auth-input-name').value = '';
+                return;
             }
+
+            const acc = accounts[email];
+            if (!acc) {
+                showToast('가입되지 않은 이메일이에요. 회원가입을 먼저 해주세요.');
+                return;
+            }
+            if (acc.pw !== hashed) {
+                showToast('비밀번호가 맞지 않아요.');
+                return;
+            }
+
+            authState.email = email;
+            authState.name = acc.name;
+            document.getElementById('auth-input-pw').value = '';
+            showToast(`${authState.name}님, 환영합니다!`);
+            goToAuthStep(3);                                // 로그인 후 직업 선택으로
         }
 
         function selectJob(job) {
